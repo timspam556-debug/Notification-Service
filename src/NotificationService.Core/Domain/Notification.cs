@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Net.Mail;
 
 namespace NotificationService.Core.Domain;
@@ -7,23 +8,40 @@ namespace NotificationService.Core.Domain;
 /// </summary>
 public sealed class Notification
 {
+    [JsonConstructor]
     private Notification() { Recipient = Subject = Message = string.Empty; }
 
+    [JsonInclude]
     public Guid Id { get; private set; }
+    [JsonInclude]
     public string Recipient { get; private set; }
+    [JsonInclude]
     public string Subject { get; private set; }
+    [JsonInclude]
     public string Message { get; private set; }
+    [JsonInclude]
     public NotificationChannel Channel { get; private set; }
+    [JsonInclude]
     public NotificationStatus Status { get; private set; }
+    [JsonInclude]
     public int AttemptsCount { get; private set; }
+    [JsonInclude]
     public int AttemptsInCycle { get; private set; }
+    [JsonInclude]
     public int Generation { get; private set; } = 1;
+    [JsonInclude]
     public string? IdempotencyKey { get; private set; }
+    [JsonInclude]
     public string? RequestHash { get; private set; }
+    [JsonInclude]
     public int MaxAttempts { get; private set; }
+    [JsonInclude]
     public DateTimeOffset CreatedAt { get; private set; }
+    [JsonInclude]
     public DateTimeOffset UpdatedAt { get; private set; }
+    [JsonInclude]
     public DateTimeOffset? SentAt { get; private set; }
+    [JsonInclude]
     public string? LastError { get; private set; }
 
     public Notification(
