@@ -1,6 +1,9 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/NotificationService.Core/NotificationService.Core.csproj" />
+    <Project Path="src/NotificationService.Infrastructure/NotificationService.Infrastructure.csproj" />
     <Project Path="src/NotificationService.Api/NotificationService.Api.csproj" />
+    <Project Path="src/NotificationService.Worker/NotificationService.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/NotificationService.Api.Tests/NotificationService.Api.Tests.csproj" />

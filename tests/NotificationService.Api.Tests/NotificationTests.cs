@@ -1,4 +1,4 @@
-using NotificationService.Api.Domain;
+using NotificationService.Core.Domain;
 using Xunit;
 
 namespace NotificationService.Api.Tests;

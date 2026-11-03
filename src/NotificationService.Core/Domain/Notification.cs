@@ -1,21 +1,27 @@
 using System.Net.Mail;
 
-namespace NotificationService.Api.Domain;
+namespace NotificationService.Core.Domain;
 
 /// <summary>
 /// Уведомление и правила его обработки. Не выполняет сетевых запросов.
 /// </summary>
 public sealed class Notification
 {
-    public Guid Id { get; }
-    public string Recipient { get; }
-    public string Subject { get; }
-    public string Message { get; }
-    public NotificationChannel Channel { get; }
+    private Notification() { Recipient = Subject = Message = string.Empty; }
+
+    public Guid Id { get; private set; }
+    public string Recipient { get; private set; }
+    public string Subject { get; private set; }
+    public string Message { get; private set; }
+    public NotificationChannel Channel { get; private set; }
     public NotificationStatus Status { get; private set; }
     public int AttemptsCount { get; private set; }
-    public int MaxAttempts { get; }
-    public DateTimeOffset CreatedAt { get; }
+    public int AttemptsInCycle { get; private set; }
+    public int Generation { get; private set; } = 1;
+    public string? IdempotencyKey { get; private set; }
+    public string? RequestHash { get; private set; }
+    public int MaxAttempts { get; private set; }
+    public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public DateTimeOffset? SentAt { get; private set; }
     public string? LastError { get; private set; }
@@ -26,7 +32,7 @@ public sealed class Notification
         string message,
         NotificationChannel channel,
         DateTimeOffset createdAt,
-        int maxAttempts = 3)
+        int maxAttempts = 3, string? idempotencyKey = null, string? requestHash = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(recipient);
         ArgumentException.ThrowIfNullOrWhiteSpace(subject);
@@ -51,6 +57,8 @@ public sealed class Notification
             throw new ArgumentOutOfRangeException(nameof(maxAttempts), "Нужна хотя бы одна попытка.");
 
         Id = Guid.NewGuid();
+        IdempotencyKey = idempotencyKey;
+        RequestHash = requestHash;
         Recipient = recipient;
         Subject = subject;
         Message = message;
@@ -71,10 +79,11 @@ public sealed class Notification
     public void BeginAttempt(DateTimeOffset now)
     {
         RequireStatus(NotificationStatus.Queued);
-        if (AttemptsCount >= MaxAttempts)
+        if (AttemptsInCycle >= MaxAttempts)
             throw new InvalidOperationException("Лимит попыток исчерпан.");
 
         AttemptsCount++;
+        AttemptsInCycle++;
         Status = NotificationStatus.Processing;
         UpdatedAt = now.ToUniversalTime();
     }
@@ -97,11 +106,27 @@ public sealed class Notification
         RequireStatus(NotificationStatus.Processing);
         ArgumentException.ThrowIfNullOrWhiteSpace(error);
 
-        LastError = error;
-        Status = retryable && AttemptsCount < MaxAttempts
+        LastError = error.Length > 2000 ? error[..2000] : error;
+        Status = retryable && AttemptsInCycle < MaxAttempts
             ? NotificationStatus.Pending
             : NotificationStatus.Failed;
         UpdatedAt = now.ToUniversalTime();
+    }
+
+    public void RequestRetry(DateTimeOffset now)
+    {
+        RequireStatus(NotificationStatus.Failed);
+        AttemptsInCycle = 0;
+        Generation++;
+        Status = NotificationStatus.Pending;
+        LastError = null;
+        UpdatedAt = now.ToUniversalTime();
+    }
+
+    public void AdvanceGeneration()
+    {
+        RequireStatus(NotificationStatus.Pending);
+        Generation++;
     }
 
     private void RequireStatus(NotificationStatus expected)

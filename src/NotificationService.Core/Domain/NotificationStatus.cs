@@ -1,4 +1,4 @@
-namespace NotificationService.Api.Domain;
+namespace NotificationService.Core.Domain;
 
 public enum NotificationStatus
 {
