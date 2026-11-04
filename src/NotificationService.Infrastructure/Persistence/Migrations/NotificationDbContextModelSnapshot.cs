@@ -7,5 +7,5 @@ namespace NotificationService.Infrastructure.Persistence.Migrations;
 public sealed class NotificationDbContextModelSnapshot : ModelSnapshot
 {
     protected override void BuildModel(ModelBuilder modelBuilder) =>
-        NotificationDbContext.ConfigureModel(modelBuilder);
+        InitialModel.Build(modelBuilder);
 }

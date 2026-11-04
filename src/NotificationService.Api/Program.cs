@@ -5,7 +5,8 @@ using NotificationService.Api.Notifications;
 using NotificationService.Infrastructure;
 using NotificationService.Infrastructure.Persistence;
 
-var builder = WebApplication.CreateBuilder(args);
+var migrateOnly = args.Contains("--migrate");
+var builder = WebApplication.CreateBuilder(args.Where(arg => arg != "--migrate").ToArray());
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1_048_576);
 builder.Logging.ClearProviders();
 builder.Logging.AddJsonConsole();
@@ -18,7 +19,7 @@ builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = Tim
 var app = builder.Build();
 
 // Отдельная команда миграции: API не меняет схему при каждом старте.
-if (args.Contains("--migrate"))
+if (migrateOnly)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var db = scope.ServiceProvider.GetRequiredService<NotificationDbContext>();

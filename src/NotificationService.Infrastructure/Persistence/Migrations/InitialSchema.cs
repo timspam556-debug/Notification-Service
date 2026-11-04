@@ -52,6 +52,7 @@ public sealed class InitialSchema : Migration
             "AttemptsCount" integer NOT NULL,
             "LastError" varchar(2000)
         );
+        CREATE INDEX "IX_OutboxMessages_NotificationId" ON "OutboxMessages" ("NotificationId");
         CREATE INDEX "IX_OutboxMessages_AvailableAt_CreatedAt"
             ON "OutboxMessages" ("AvailableAt", "CreatedAt") WHERE "PublishedAt" IS NULL;
         """);
@@ -63,5 +64,5 @@ public sealed class InitialSchema : Migration
         """);
 
     protected override void BuildTargetModel(ModelBuilder modelBuilder) =>
-        NotificationDbContext.ConfigureModel(modelBuilder);
+        InitialModel.Build(modelBuilder);
 }
