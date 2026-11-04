@@ -1,133 +1,160 @@
-# Notification Service
+# Запуск Notification Service
 
-Учебный backend-проект на C# / .NET 10 для асинхронной доставки уведомлений.
-Разрабатываем постепенно: перед новым компонентом разбираем концепции,
-после реализации проверяем поведение и понимание.
+Рабочая папка: C:\Users\MOHAPX\Notification-Service.
 
-## Текущее состояние
+## Что реализовано
 
-Реализованы минимальный ASP.NET Core API, /health, ошибки Problem Details,
-модель Notification с валидацией и переходами статусов, интеграционные и unit-тесты.
-Отправка уведомлений, БД, очередь и Worker пока не реализованы.
+- API создания, просмотра и фильтрации уведомлений; пагинация.
+- PostgreSQL / EF Core: уведомления, история попыток, Outbox и начальная миграция.
+- Idempotency-Key: повтор не создаёт дубликат; другой payload с тем же ключом даёт 409.
+- Отдельный Worker: RabbitMQ, SMTP, автоматические повторы и Dead Letter Queue.
+- Ручной retry для Failed с сохранением истории предыдущих попыток.
+- Структурированные JSON-логи, liveness и проверка готовности БД.
+- Docker Compose для API, Worker, миграции, PostgreSQL, RabbitMQ и Mailpit.
 
-.NET SDK 10.0.403 установлен пользователем. Проверка Release-сборки:
-29 тестов прошли, ошибок нет. Подробности модели и практика —
-[docs/02-notification-model.md](docs/02-notification-model.md).
+Это backend: веб-интерфейса пользователя пока нет. Redis, Swagger UI, авторизация
+и дополнительные каналы доставки ещё не реализованы.
 
-Для запуска команд без PowerShell-скрипта и независимо от PATH:
+## Текущая проверка
 
-```powershell
-& "C:\Program Files\dotnet\dotnet.exe" build Notification-Service.slnx --no-restore
-& "C:\Program Files\dotnet\dotnet.exe" test Notification-Service.slnx --no-build
-& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Api --no-build
-```
+Сборка и тесты, не требующие серверов, выполняются локально. Docker пока не установлен:
+полный сценарий PostgreSQL → RabbitMQ → Worker → Mailpit ещё не проверен.
+Не выдаём успешную компиляцию за подтверждение работы всей инфраструктуры.
 
-Перед пересборкой Debug остановите запущенный API через Ctrl+C. Для проверки
-без остановки API используйте отдельную конфигурацию:
+## Когда установите Docker
 
-```powershell
+Установку и загрузку образов выполняете вы. После запуска Docker Desktop
+(режим Linux containers) откройте терминал в корне проекта.
+Остановите прежний API через Ctrl+C, чтобы освободить порт 5080, затем:
+
+~~~powershell
+docker compose up --build -d
+docker compose ps -a
+docker compose logs migrate
+~~~
+
+Первая команда скачает образы и зависимости сборки. Сервис migrate должен завершиться
+с кодом 0, API и Worker — продолжать работу.
+
+~~~powershell
+Invoke-RestMethod http://localhost:5080/health/ready
+
+$body = @{
+    recipient = "user@example.com"
+    subject = "Первое уведомление"
+    message = "Notification Service работает!"
+    channel = "Email"
+} | ConvertTo-Json
+
+$key = [guid]::NewGuid().ToString()
+$request = @{
+    Method = "Post"
+    Uri = "http://localhost:5080/api/notifications"
+    Headers = @{ "Idempotency-Key" = $key }
+    ContentType = "application/json; charset=utf-8"
+    Body = [System.Text.Encoding]::UTF8.GetBytes($body)
+}
+$notification = Invoke-RestMethod @request
+$notification
+Invoke-RestMethod "http://localhost:5080/api/notifications/$($notification.id)"
+Invoke-RestMethod "http://localhost:5080/api/notifications/$($notification.id)/attempts"
+Invoke-RestMethod "http://localhost:5080/api/notifications?status=Sent&page=1&pageSize=20"
+~~~
+
+Начальный ответ: 202 Accepted. Через несколько секунд состояние должно стать Sent.
+Письмо смотрите в Mailpit: http://localhost:8025. Mailpit перехватывает письма локально,
+а не доставляет их в настоящий почтовый ящик.
+
+RabbitMQ Management: http://localhost:15672, логин/пароль notifications / notifications.
+Очередь доставки: notifications.delivery; окончательных ошибок: notifications.dead.
+Пароли Compose предназначены только для разработки; порты привязаны к localhost.
+
+Для нового сообщения создайте новый Idempotency-Key. Повтор с прежним ключом
+и содержимым вернёт то же уведомление. Изменённый текст с прежним ключом даст 409.
+
+## Проверка ошибок и повторов
+
+Остановите Mailpit, создайте новое уведомление, дождитесь Failed:
+
+~~~powershell
+docker compose stop mailpit
+~~~
+
+Временные ошибки повторяются с задержками 5, 10 секунд, максимум 3 попытки за цикл.
+SMTP timeout — 15 секунд, поэтому ожидайте до минуты и проверяйте историю.
+Окончательная ошибка создаёт событие для DLQ. Затем:
+
+~~~powershell
+docker compose start mailpit
+Invoke-RestMethod -Method Post "http://localhost:5080/api/notifications/$($notification.id)/retry"
+~~~
+
+Retry разрешён только из Failed. Общий AttemptsCount и история сохраняются,
+AttemptsInCycle начинается заново.
+
+Для проверки Outbox остановите RabbitMQ, создайте сообщение и запустите брокер:
+API должен принять запрос, Worker — доставить его после восстановления соединения.
+
+~~~powershell
+docker compose stop rabbitmq
+# Создайте новое уведомление с новым ключом.
+docker compose start rabbitmq
+docker compose logs --tail 100 worker
+~~~
+
+## Работа из VS Code
+
+Можно запускать только инфраструктуру в Docker, а приложение — локально:
+
+~~~powershell
+docker compose up -d postgres rabbitmq mailpit
+& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Api -c Release -- --migrate
+& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Api -c Release
+~~~
+
+В другом терминале:
+
+~~~powershell
+& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Worker -c Release
+~~~
+
+API: 5080, Worker health: 5081. Сначала примените миграцию.
+Запросы REST Client: src/NotificationService.Api/NotificationService.Api.http.
+
+## Проверки без Docker
+
+~~~powershell
+& "C:\Program Files\dotnet\dotnet.exe" build Notification-Service.slnx --no-restore -c Release
 & "C:\Program Files\dotnet\dotnet.exe" test Notification-Service.slnx --no-restore -c Release
-```
+~~~
 
-Установку инструментов и скачивание зависимостей выполняет пользователь.
+Пакеты уже восстановлены пользователем. При изменении зависимостей restore выполняется
+отдельно пользователем. API без PostgreSQL отвечает на /health, но /health/ready
+и операции хранения недоступны. Это ожидаемо.
 
-## Запуск в Windows / VS Code
+## Остановка
 
-Открыть эту папку в VS Code. Рекомендуемые расширения указаны в `.vscode/extensions.json`.
-Нужен .NET 10 **SDK**, а не только Runtime.
+~~~powershell
+docker compose down
+~~~
 
-Если SDK отсутствует, установить его по
-[официальной инструкции](https://learn.microsoft.com/dotnet/core/install/windows)
-или локально из PowerShell в корне проекта:
+Именованные тома PostgreSQL и RabbitMQ сохраняются. Не используйте down -v,
+если хотите сохранить уведомления и очередь.
 
-```powershell
-New-Item -ItemType Directory -Force .tools | Out-Null
-Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile .tools/dotnet-install.ps1
-& ./.tools/dotnet-install.ps1 -Channel 10.0 -Quality GA -InstallDir "$PWD/.dotnet" -NoPath
-```
+## Ограничения надёжности
 
-Скрипт-обёртка использует локальный SDK, а при его отсутствии — системный.
-SDK, кеш NuGet и временные файлы исключены из Git.
+Outbox публикуется с publisher confirms; сообщение может быть опубликовано повторно.
+Worker использует поколение задачи и PostgreSQL advisory lock, чтобы сериализовать
+обработку одного уведомления и отбрасывать устаревшие задачи. Processing и начало
+попытки сохраняются до SMTP, результат и следующий Outbox — одной транзакцией после SMTP.
 
-```powershell
-./scripts/dotnet.ps1 --info
-./scripts/dotnet.ps1 restore Notification-Service.slnx
-./scripts/dotnet.ps1 build Notification-Service.slnx --no-restore
-./scripts/dotnet.ps1 test Notification-Service.slnx --no-build
-./scripts/dotnet.ps1 run --project src/NotificationService.Api
-```
+При падении после передачи письма SMTP, но до сохранения Sent результат неизвестен:
+повтор может доставить письмо ещё раз. Это at-least-once, а не exactly-once.
+История отмечает прерванную попытку явно. Подтверждение SMTP означает приём письма
+сервером, а не прочтение получателем.
 
-Открыть http://localhost:5080/health — ожидается `200 OK` и `Healthy`.
-Остановить сервер: Ctrl+C. В VS Code команды также доступны через
-Terminal → Run Task → `build`, `test`, `run API`; Ctrl+Shift+B запускает сборку.
-Файл `NotificationService.Api.http` содержит запросы для расширения REST Client.
+Блокировки сессии требуют прямого подключения PostgreSQL (или session pooling);
+transaction pooling PgBouncer для этого варианта не подходит.
 
-## Как устроен первый компонент
-
-- `Notification-Service.slnx` объединяет проекты приложения и тестов.
-- `NotificationService.Api.csproj` задаёт Web SDK, .NET 10 и проверку nullable-ссылок.
-- `Program.cs` — точка входа. `CreateBuilder` загружает конфигурацию и готовит DI-контейнер.
-- `builder.Services` регистрирует зависимости; `Build` создаёт приложение.
-- `AddHealthChecks` регистрирует механизм проверки состояния, `MapHealthChecks` публикует его по HTTP.
-  Пока нет проверок зависимостей: `Healthy` не означает готовность базы или брокера.
-- `AddProblemDetails`, `UseExceptionHandler` и `UseStatusCodePages` обеспечивают стандартное
-  представление ошибок. Middleware обрабатывает HTTP-запросы в порядке регистрации.
-- `Run` запускает HTTP-сервер. `public partial class Program` делает точку входа доступной тестам.
-- `ApiTests` использует `WebApplicationFactory<Program>` для запуска настоящего HTTP-конвейера
-  в памяти. `IClassFixture` управляет временем жизни фабрики; `Task` и `await` позволяют
-  дождаться ответа без блокировки потока. `using` освобождает ресурсы.
-
-Пока не нужны собственные интерфейсы, репозитории и дополнительные архитектурные слои:
-добавим их при появлении конкретных обязанностей и зависимостей.
-
-## Практика первого этапа
-
-1. Запустите API и оба теста. Объясните разницу между SDK и Runtime.
-2. Объясните, чем регистрация `AddHealthChecks` отличается от `MapHealthChecks`.
-3. Выполните запрос на неизвестный адрес. Найдите HTTP-код и поле `status` в JSON.
-4. Добавьте `GET /api/info`, возвращающий JSON с именем сервиса, и тест ответа `200`.
-5. Объясните, почему успешный `/health` пока не подтверждает возможность отправки email.
-
-Пришлите ответы и изменения для проверки перед следующим компонентом.
-
-## Последовательность дальнейшей разработки
-
-1. Основа .NET и HTTP: текущий каркас, упражнения C#, DI, Task и async/await.
-2. Контракт уведомления: DTO, валидация, модель, статусы и тесты переходов.
-3. PostgreSQL / EF Core: миграции, создание и чтение, фильтры, пагинация, история попыток.
-4. RabbitMQ: exchanges, queues, publisher confirms, manual acknowledgements и DLQ.
-5. Отдельный Worker, SMTP Email Provider и Mailpit.
-6. Transactional Outbox, конкурентная обработка, Idempotency-Key и отложенные retry.
-7. Redis: ограничение частоты запросов, обоснованное кеширование; Docker Compose.
-8. Интеграционные сценарии отказов, Serilog, OpenAPI, проверки зависимостей и документация.
-
-Каждый этап: объяснение → небольшой компонент → тесты → осмысленный Git-коммит → практика.
-
-## Целевой контракт
-
-- `POST /api/notifications` — recipient, subject, message, channel; заголовок `Idempotency-Key`.
-- `GET /api/notifications/{id}` — состояние уведомления.
-- `GET /api/notifications?status=Failed&recipient=...&page=1&pageSize=20` — список.
-- `GET /api/notifications/{id}/attempts` — история доставки.
-- `POST /api/notifications/{id}/retry` — повтор после окончательной ошибки.
-
-Целевые таблицы: Notifications, DeliveryAttempts, OutboxMessages.
-Состояния: Pending, Queued, Processing, Sent, Failed.
-Детальные правила переходов и ручного retry определим перед реализацией модели.
-
-## Решения, которые нужно учесть при реализации надёжности
-
-Создание уведомления и Outbox-события должно происходить в одной транзакции PostgreSQL.
-Публикация — только через Outbox dispatcher; сообщение может попасть в RabbitMQ повторно.
-Нужны publisher confirms, устойчивые очереди и сообщения, ручные acknowledgements,
-защита от конкурентной обработки, ограниченные попытки с экспоненциальной задержкой и DLQ.
-
-Уникальное ограничение БД защищает Idempotency-Key при одновременных запросах.
-Одинаковый ключ с другим содержимым должен давать конфликт, а не тихо возвращать чужой результат.
-
-SMTP не гарантирует exactly-once: если отправка завершилась, а процесс упал до записи
-результата в БД, повтор может доставить письмо ещё раз. Защита Worker от дубликатов
-уменьшает риск, но не устраняет это окно. Не будем обещать абсолютную однократность доставки.
-
-В интеграционных тестах следующих этапов проверим сбои БД, брокера и SMTP,
-повторную доставку, параллельные запросы и восстановление после падения Worker.
+Следующие задачи: интеграционные тесты на реальных контейнерах, Redis rate limiting,
+авторизация перед внешним доступом, метрики и политика очистки истории/Outbox.

@@ -1,0 +1,10 @@
+.git
+**/bin
+**/obj
+.dotnet
+.tools
+.nuget
+.artifacts
+**/.data
+.env
+TestResults

@@ -1,8 +1,35 @@
 @baseUrl = http://localhost:5080
 
-### API должен ответить 200 OK и Healthy
+### Доступность процесса
 GET {{baseUrl}}/health
 
-### Неизвестный маршрут должен вернуть 404 в формате Problem Details
-GET {{baseUrl}}/does-not-exist
-Accept: application/json
+### Готовность PostgreSQL и схемы
+GET {{baseUrl}}/health/ready
+
+### Создать уведомление (повтор этого запроса вернёт тот же ID)
+# @name create
+POST {{baseUrl}}/api/notifications
+Content-Type: application/json
+Idempotency-Key: example-account-notification-001
+
+{
+  "recipient": "user@example.com",
+  "subject": "Account notification",
+  "message": "Your account has been updated.",
+  "channel": "Email"
+}
+
+### Получить состояние
+GET {{baseUrl}}/api/notifications/{{create.response.body.$.id}}
+
+### Список и пагинация
+GET {{baseUrl}}/api/notifications?page=1&pageSize=20
+
+### Фильтры
+GET {{baseUrl}}/api/notifications?status=Sent&recipient=user@example.com
+
+### История попыток
+GET {{baseUrl}}/api/notifications/{{create.response.body.$.id}}/attempts
+
+### Ручной повтор: 202 только для Failed, иначе 409
+POST {{baseUrl}}/api/notifications/{{create.response.body.$.id}}/retry
