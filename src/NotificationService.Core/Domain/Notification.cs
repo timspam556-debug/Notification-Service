@@ -65,11 +65,13 @@ public sealed class Notification
             !string.Equals(address.Address, recipient, StringComparison.Ordinal))
             throw new ArgumentException("Укажите один email-адрес без имени получателя.", nameof(recipient));
 
-        if (subject.Length > 200 || subject.Contains('\r') || subject.Contains('\n'))
-            throw new ArgumentException("Тема должна содержать до 200 символов без переносов строк.", nameof(subject));
+        if (subject.Length > 200 || subject.Contains('\r') || subject.Contains('\n') || subject.Contains('\0'))
+            throw new ArgumentException("Тема должна содержать до 200 символов без переносов строк и нулевого символа.", nameof(subject));
 
         if (message.Length > 100_000)
             throw new ArgumentException("Текст должен содержать не более 100000 символов.", nameof(message));
+        if (message.Contains('\0'))
+            throw new ArgumentException("Текст не должен содержать нулевой символ.", nameof(message));
 
         if (maxAttempts < 1)
             throw new ArgumentOutOfRangeException(nameof(maxAttempts), "Нужна хотя бы одна попытка.");

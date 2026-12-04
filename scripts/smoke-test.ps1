@@ -3,14 +3,18 @@
 param(
     [uri] $ApiBaseUri = 'http://127.0.0.1:5080',
     [uri] $MailpitBaseUri = 'http://127.0.0.1:8025',
+    [uri] $RabbitManagementBaseUri = 'http://127.0.0.1:15672',
     [ValidateRange(1, 600)]
     [int] $TimeoutSeconds = 90,
-    [switch] $ExerciseRetry
+    [switch] $ExerciseRetry,
+    [switch] $ExerciseBrokerRecovery
 )
 
 $ErrorActionPreference = 'Stop'
 $api = $ApiBaseUri.AbsoluteUri.TrimEnd('/')
 $mailpit = $MailpitBaseUri.AbsoluteUri.TrimEnd('/')
+$rabbit = $RabbitManagementBaseUri.AbsoluteUri.TrimEnd('/')
+$rabbitToken = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('notifications:notifications'))
 
 function Wait-Until($description, [scriptblock] $condition) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -73,6 +77,37 @@ function Invoke-Compose($action, $service) {
     if ($LASTEXITCODE -ne 0) { throw "docker compose $action $service failed ($LASTEXITCODE)." }
 }
 
+function Invoke-RabbitManagement($path, $method = 'Get', $body = $null) {
+    $request = @{
+        Uri = "$rabbit/api/queues/%2F/$path"
+        Method = $method
+        Headers = @{ Authorization = "Basic $rabbitToken" }
+        TimeoutSec = 5
+    }
+    if ($null -ne $body) {
+        $request.ContentType = 'application/json'
+        $request.Body = $body | ConvertTo-Json -Compress
+    }
+    Invoke-RestMethod @request
+}
+
+function Assert-DeadLetter($notificationId) {
+    $null = Wait-Until "dead-letter event for $notificationId" {
+        $messages = Invoke-RabbitManagement 'notifications.dead/get' 'Post' @{
+            count = 100
+            ackmode = 'ack_requeue_true'
+            encoding = 'auto'
+            truncate = 50000
+        }
+        foreach ($message in $messages) {
+            if ($message.properties.type -eq 'DeadLetter') {
+                $event = $message.payload | ConvertFrom-Json
+                if ($event.notificationId -eq $notificationId) { return $true }
+            }
+        }
+    }
+}
+
 $null = Wait-Until 'API database readiness' {
     try {
         $response = Invoke-WebRequest "$api/health/ready" -TimeoutSec 5 -SkipHttpErrorCheck
@@ -98,6 +133,40 @@ if ($history.total -ne 1 -or $history.items[0].status -ne 'Sent') {
 Assert-Mail $payload
 Write-Host "Delivery, captured email and idempotent replay verified for $($first.id)."
 
+if ($ExerciseBrokerRecovery) {
+    # Delete only an empty queue, and only in the isolated test stack.
+    $null = Wait-Until 'delivery queue to drain' {
+        $queue = Invoke-RabbitManagement 'notifications.delivery'
+        if ($queue.messages -eq 0 -and $queue.consumers -ge 1) { return $true }
+    }
+    $null = Invoke-RabbitManagement 'notifications.delivery?if-empty=true' 'Delete'
+    $null = Wait-Until 'delivery consumer to resubscribe without a new publish' {
+        try {
+            $queue = Invoke-RabbitManagement 'notifications.delivery'
+            if ($queue.consumers -ge 1) { return $true }
+        } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
+            if ($_.Exception.Response.StatusCode -ne [System.Net.HttpStatusCode]::NotFound) { throw }
+        }
+    }
+    Write-Host 'The Worker resubscribed after broker cancellation.'
+
+    $outagePayload = New-SmokePayload 'outbox'
+    Invoke-Compose 'stop' 'rabbitmq'
+    try {
+        $queued = Submit-Notification $outagePayload ([guid]::NewGuid().ToString())
+        $stored = Invoke-RestMethod "$api/api/notifications/$($queued.id)" -TimeoutSec 5
+        if ($stored.status -ne 'Pending' -or $stored.attemptsCount -ne 0) {
+            throw 'The notification should remain pending while RabbitMQ is stopped.'
+        }
+    } finally {
+        Invoke-Compose 'start' 'rabbitmq'
+    }
+    $recovered = Wait-ForStatus $queued.id 'Sent'
+    if ($recovered.attemptsCount -ne 1) { throw 'Expected one delivery attempt after RabbitMQ recovery.' }
+    Assert-Mail $outagePayload
+    Write-Host "Outbox delivery recovered without resubmitting $($queued.id)."
+}
+
 if ($ExerciseRetry) {
     $failurePayload = New-SmokePayload 'retry'
     Invoke-Compose 'stop' 'mailpit'
@@ -107,6 +176,7 @@ if ($ExerciseRetry) {
         if ($failed.attemptsCount -ne $failed.maxAttempts) {
             throw 'Delivery did not exhaust its automatic retry budget.'
         }
+        Assert-DeadLetter $failed.id
     } finally {
         Invoke-Compose 'start' 'mailpit'
     }

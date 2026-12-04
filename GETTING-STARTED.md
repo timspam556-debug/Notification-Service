@@ -27,8 +27,15 @@ pwsh -NoProfile -File ./scripts/smoke-test.ps1
 ~~~
 
 Сервис `migrate` должен завершиться с кодом 0. Для проверки скриптом нужен
-PowerShell 7. GitHub Actions запускает его с `-ExerciseRetry` в отдельном стеке.
-Этот режим временно останавливает Mailpit, поэтому используй его только в тестовом стеке.
+PowerShell 7. GitHub Actions запускает полный сценарий в отдельном стеке:
+
+~~~powershell
+pwsh -NoProfile -File ./scripts/smoke-test.ps1 -ExerciseBrokerRecovery -ExerciseRetry
+~~~
+
+Первый флаг удаляет пустую очередь доставки и останавливает RabbitMQ. Второй
+останавливает Mailpit, проверяет очередь ошибок и выполняет ручной повтор.
+Для этих сценариев используй отдельный тестовый стек со стандартными настройками Compose.
 
 ## Ручная проверка API
 

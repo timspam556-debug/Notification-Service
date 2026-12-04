@@ -27,9 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose up --build -d
-      - name: Verify delivery and retry against Mailpit
+      - name: Verify delivery, broker recovery and retry
         shell: pwsh
-        run: ./scripts/smoke-test.ps1 -ExerciseRetry
+        run: ./scripts/smoke-test.ps1 -ExerciseBrokerRecovery -ExerciseRetry
       - name: Print service state and logs
         if: failure()
         run: |

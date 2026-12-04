@@ -21,6 +21,17 @@ public sealed class DeliveryConsumer(IServiceScopeFactory scopes, RabbitTranspor
                 await RabbitTransport.DeclareAsync(channel, stoppingToken);
                 await channel.BasicQosAsync(0, 1, false, stoppingToken);
                 var consumer = new AsyncEventingBasicConsumer(channel);
+                var subscriptionEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                consumer.UnregisteredAsync += (_, _) =>
+                {
+                    subscriptionEnded.TrySetResult();
+                    return Task.CompletedTask;
+                };
+                consumer.ShutdownAsync += (_, _) =>
+                {
+                    subscriptionEnded.TrySetResult();
+                    return Task.CompletedTask;
+                };
                 consumer.ReceivedAsync += async (_, delivery) =>
                 {
                     DeliveryMessage? message;
@@ -61,8 +72,9 @@ public sealed class DeliveryConsumer(IServiceScopeFactory scopes, RabbitTranspor
                     }
                 };
                 await channel.BasicConsumeAsync(RabbitTransport.Queue, false, consumer, stoppingToken);
-                while (!stoppingToken.IsCancellationRequested && channel.IsOpen)
-                    await Task.Delay(1000, stoppingToken);
+                await subscriptionEnded.Task.WaitAsync(stoppingToken);
+                if (!stoppingToken.IsCancellationRequested)
+                    logger.LogWarning("RabbitMQ delivery subscription ended; registering a new consumer");
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)

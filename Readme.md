@@ -48,7 +48,13 @@ flowchart LR
 dotnet test Notification-Service.slnx -c Release
 ```
 
-GitHub Actions собирает решение, запускает тесты и отдельно проверяет Docker Compose с Mailpit. Для проверки отказа SMTP в отдельном тестовом стеке запусти `pwsh -NoProfile -File ./scripts/smoke-test.ps1 -ExerciseRetry`. Этот сценарий временно останавливает Mailpit, проверяет исчерпание попыток и восстанавливает его перед ручным повтором.
+GitHub Actions собирает решение, запускает тесты и отдельно проверяет Docker Compose с Mailpit. Полный сценарий в отдельном тестовом стеке:
+
+```powershell
+pwsh -NoProfile -File ./scripts/smoke-test.ps1 -ExerciseBrokerRecovery -ExerciseRetry
+```
+
+Сценарий проверяет повторную подписку после удаления пустой очереди, восстановление Outbox после остановки RabbitMQ, событие в очереди ошибок после отказа SMTP и успешный ручной повтор.
 
 Compose публикует порты только на localhost. API предназначен для локальной разработки с тестовыми данными. Для развёртывания с внешним доступом потребуется авторизация API и настройка рабочих учётных данных.
 
