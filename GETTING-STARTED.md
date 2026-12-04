@@ -16,7 +16,7 @@ Mailpit предоставляет локальный интерфейс для 
 
 ## Docker Compose
 
-Запусти Docker в режиме Linux containers. Порты 5080, 5432, 5672, 1025, 8025 и 15672
+Запусти Docker в режиме Linux containers. Порты 5080, 5081, 5432, 5672, 1025, 8025 и 15672
 должны быть свободны.
 
 ~~~powershell
@@ -33,7 +33,8 @@ PowerShell 7. GitHub Actions запускает полный сценарий в
 pwsh -NoProfile -File ./scripts/smoke-test.ps1 -ExerciseBrokerRecovery -ExerciseRetry
 ~~~
 
-Первый флаг удаляет пустую очередь доставки и останавливает RabbitMQ. Второй
+Первый флаг проверяет повторную доставку и пагинацию, удаляет пустую очередь доставки
+и по очереди останавливает RabbitMQ и PostgreSQL. Второй
 останавливает Mailpit, проверяет очередь ошибок и выполняет ручной повтор.
 Для этих сценариев используй отдельный тестовый стек со стандартными настройками Compose.
 
@@ -131,7 +132,8 @@ dotnet build Notification-Service.slnx -c Release
 dotnet test Notification-Service.slnx -c Release --no-build
 ~~~
 
-`/health` проверяет HTTP-процесс. `/health/ready` проверяет соединение с PostgreSQL.
+`/health` проверяет HTTP-процесс. `/health/ready` проверяет соединение с PostgreSQL,
+а у Worker на порту 5081 дополнительно проверяет подписку RabbitMQ.
 Доставку через RabbitMQ и SMTP проверяет сквозной сценарий.
 
 ## Остановка

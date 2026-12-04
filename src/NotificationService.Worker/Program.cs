@@ -18,6 +18,8 @@ builder.Services.AddOptions<SmtpOptions>().BindConfiguration("Smtp")
         "SMTP requires a host and a valid sender address.")
     .ValidateOnStart();
 builder.Services.AddSingleton<RabbitTransport>();
+builder.Services.AddSingleton<DeliverySubscription>();
+builder.Services.AddHealthChecks().AddCheck<DeliverySubscription>("rabbit-delivery", tags: ["ready"]);
 builder.Services.AddScoped<IEmailSender, SmtpEmailSender>();
 builder.Services.AddScoped<DeliveryProcessor>();
 builder.Services.AddHostedService<OutboxDispatcher>();

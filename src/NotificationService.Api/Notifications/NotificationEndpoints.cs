@@ -69,11 +69,13 @@ public static class NotificationEndpoints
     }
 
     private static async Task<IResult> ListAsync(NotificationDbContext db, CancellationToken ct,
-        string? status = null, string? recipient = null, int page = 1, int pageSize = 20)
+        string? status = null, string? recipient = null, int page = 1, int pageSize = 20, Guid? cursor = null)
     {
         if (page < 1 || page > 1_000_000 || pageSize is < 1 or > 100)
             return Results.Problem(statusCode: 400, title: "Некорректная пагинация",
                 detail: "page: 1–1000000; pageSize: 1–100.");
+        if (cursor.HasValue && page != 1)
+            return Results.Problem(statusCode: 400, title: "Нельзя сочетать cursor и page больше 1");
         var query = db.Notifications.AsNoTracking();
         if (status is not null)
         {
@@ -88,9 +90,19 @@ public static class NotificationEndpoints
             query = query.Where(n => n.Recipient == address);
         }
         var total = await query.CountAsync(ct);
+        if (cursor is Guid cursorId)
+        {
+            var boundary = await db.Notifications.AsNoTracking().Where(n => n.Id == cursorId)
+                .Select(n => new { n.Id, n.CreatedAt }).SingleOrDefaultAsync(ct);
+            if (boundary is null)
+                return Results.Problem(statusCode: 400, title: "Неизвестный курсор");
+            query = query.Where(n => n.CreatedAt < boundary.CreatedAt ||
+                n.CreatedAt == boundary.CreatedAt && n.Id.CompareTo(boundary.Id) > 0);
+        }
         var items = await query.OrderByDescending(n => n.CreatedAt).ThenBy(n => n.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
-        return Results.Ok(new { items = items.Select(NotificationResponse.From), total, page, pageSize });
+            .Skip((page - 1) * pageSize).Take(pageSize + 1).ToListAsync(ct);
+        Guid? nextCursor = items.Count > pageSize ? items[pageSize - 1].Id : null;
+        return Results.Ok(new { items = items.Take(pageSize).Select(NotificationResponse.From), total, page, pageSize, nextCursor });
     }
 
     private static async Task<IResult> AttemptsAsync(Guid id, NotificationDbContext db, CancellationToken ct,

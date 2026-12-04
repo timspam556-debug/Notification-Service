@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [uri] $ApiBaseUri = 'http://127.0.0.1:5080',
+    [uri] $WorkerBaseUri = 'http://127.0.0.1:5081',
     [uri] $MailpitBaseUri = 'http://127.0.0.1:8025',
     [uri] $RabbitManagementBaseUri = 'http://127.0.0.1:15672',
     [ValidateRange(1, 600)]
@@ -12,6 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $api = $ApiBaseUri.AbsoluteUri.TrimEnd('/')
+$worker = $WorkerBaseUri.AbsoluteUri.TrimEnd('/')
 $mailpit = $MailpitBaseUri.AbsoluteUri.TrimEnd('/')
 $rabbit = $RabbitManagementBaseUri.AbsoluteUri.TrimEnd('/')
 $rabbitToken = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('notifications:notifications'))
@@ -79,7 +81,7 @@ function Invoke-Compose($action, $service) {
 
 function Invoke-RabbitManagement($path, $method = 'Get', $body = $null) {
     $request = @{
-        Uri = "$rabbit/api/queues/%2F/$path"
+        Uri = "$rabbit/api/$path"
         Method = $method
         Headers = @{ Authorization = "Basic $rabbitToken" }
         TimeoutSec = 5
@@ -91,32 +93,45 @@ function Invoke-RabbitManagement($path, $method = 'Get', $body = $null) {
     Invoke-RestMethod @request
 }
 
-function Assert-DeadLetter($notificationId) {
-    $null = Wait-Until "dead-letter event for $notificationId" {
-        $messages = Invoke-RabbitManagement 'notifications.dead/get' 'Post' @{
+function Assert-DeadLetter($notificationId, $type = 'DeadLetter') {
+    Wait-Until "$type event for $notificationId" {
+        $messages = Invoke-RabbitManagement 'queues/%2F/notifications.dead/get' 'Post' @{
             count = 100
             ackmode = 'ack_requeue_true'
             encoding = 'auto'
             truncate = 50000
         }
         foreach ($message in $messages) {
-            if ($message.properties.type -eq 'DeadLetter') {
+            if ($message.properties.type -eq $type) {
                 $event = $message.payload | ConvertFrom-Json
-                if ($event.notificationId -eq $notificationId) { return $true }
+                if ($event.notificationId -eq $notificationId) { return $message }
             }
         }
     }
 }
 
-$null = Wait-Until 'API database readiness' {
-    try {
-        $response = Invoke-WebRequest "$api/health/ready" -TimeoutSec 5 -SkipHttpErrorCheck
-        if ($response.StatusCode -eq 200) { return $true }
-    } catch [System.Net.Http.HttpRequestException], [System.Threading.Tasks.TaskCanceledException] {
-        # The API may still be starting.
+function Publish-TestDelivery($notificationId) {
+    $result = Invoke-RabbitManagement 'exchanges/%2F/notifications.exchange/publish' 'Post' @{
+        properties = @{ content_type = 'application/json'; delivery_mode = 2; type = 'Deliver' }
+        routing_key = 'deliver'
+        payload = @{ NotificationId = $notificationId; Generation = 1 } | ConvertTo-Json -Compress
+        payload_encoding = 'string'
+    }
+    if (-not $result.routed) { throw "Probe delivery for $notificationId was not routed." }
+}
+
+function Wait-ForReadiness($serviceUrl, $expectedStatus) {
+    $null = Wait-Until "$serviceUrl readiness to return $expectedStatus" {
+        try {
+            $response = Invoke-WebRequest "$serviceUrl/health/ready" -TimeoutSec 5 -SkipHttpErrorCheck
+            if ($response.StatusCode -eq $expectedStatus) { return $true }
+        } catch [System.Net.Http.HttpRequestException], [System.Threading.Tasks.TaskCanceledException] {
+            # The service may still be starting.
+        }
     }
 }
 
+Wait-ForReadiness $api 200
 $payload = New-SmokePayload 'delivery'
 $key = [guid]::NewGuid().ToString()
 $first = Submit-Notification $payload $key
@@ -134,15 +149,41 @@ Assert-Mail $payload
 Write-Host "Delivery, captured email and idempotent replay verified for $($first.id)."
 
 if ($ExerciseBrokerRecovery) {
+    Wait-ForReadiness $worker 200
+    Publish-TestDelivery $first.id
+    $null = Wait-Until "Worker to acknowledge duplicate $($first.id)" {
+        $workerLogs = docker compose --file (Join-Path $PSScriptRoot '../compose.yaml') logs --no-color worker 2>&1
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read Worker logs.' }
+        if ($workerLogs | Select-String -SimpleMatch "Handled $($first.id), generation 1: Duplicate") { return $true }
+    }
+    $historyAfterReplay = Invoke-RestMethod "$api/api/notifications/$($first.id)/attempts" -TimeoutSec 5
+    if ($historyAfterReplay.total -ne 1) { throw 'RabbitMQ replay created a second delivery attempt.' }
+    Assert-Mail $payload
+
+    $pagePayload = New-SmokePayload 'pagination'
+    $older = Submit-Notification $pagePayload ([guid]::NewGuid().ToString())
+    $newer = Submit-Notification $pagePayload ([guid]::NewGuid().ToString())
+    $recipient = [uri]::EscapeDataString($pagePayload.recipient)
+    $listingUri = "$api/api/notifications?recipient=$recipient&pageSize=1"
+    $pageOne = Invoke-RestMethod $listingUri -TimeoutSec 5
+    if ($pageOne.items[0].id -ne $newer.id -or $pageOne.nextCursor -ne $newer.id) {
+        throw 'Expected the newest notification and its cursor.'
+    }
+    $null = Submit-Notification $pagePayload ([guid]::NewGuid().ToString())
+    $pageTwo = Invoke-RestMethod "$listingUri&cursor=$($pageOne.nextCursor)" -TimeoutSec 5
+    if ($pageTwo.items.Count -ne 1 -or $pageTwo.items[0].id -ne $older.id -or $pageTwo.nextCursor) {
+        throw 'Cursor paging shifted after a new insert.'
+    }
+
     # Delete only an empty queue, and only in the isolated test stack.
     $null = Wait-Until 'delivery queue to drain' {
-        $queue = Invoke-RabbitManagement 'notifications.delivery'
+        $queue = Invoke-RabbitManagement 'queues/%2F/notifications.delivery'
         if ($queue.messages -eq 0 -and $queue.consumers -ge 1) { return $true }
     }
-    $null = Invoke-RabbitManagement 'notifications.delivery?if-empty=true' 'Delete'
+    $null = Invoke-RabbitManagement 'queues/%2F/notifications.delivery?if-empty=true' 'Delete'
     $null = Wait-Until 'delivery consumer to resubscribe without a new publish' {
         try {
-            $queue = Invoke-RabbitManagement 'notifications.delivery'
+            $queue = Invoke-RabbitManagement 'queues/%2F/notifications.delivery'
             if ($queue.consumers -ge 1) { return $true }
         } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
             if ($_.Exception.Response.StatusCode -ne [System.Net.HttpStatusCode]::NotFound) { throw }
@@ -153,6 +194,8 @@ if ($ExerciseBrokerRecovery) {
     $outagePayload = New-SmokePayload 'outbox'
     Invoke-Compose 'stop' 'rabbitmq'
     try {
+        Wait-ForReadiness $worker 503
+        Wait-ForReadiness $api 200
         $queued = Submit-Notification $outagePayload ([guid]::NewGuid().ToString())
         $stored = Invoke-RestMethod "$api/api/notifications/$($queued.id)" -TimeoutSec 5
         if ($stored.status -ne 'Pending' -or $stored.attemptsCount -ne 0) {
@@ -161,10 +204,26 @@ if ($ExerciseBrokerRecovery) {
     } finally {
         Invoke-Compose 'start' 'rabbitmq'
     }
+    Wait-ForReadiness $worker 200
     $recovered = Wait-ForStatus $queued.id 'Sent'
     if ($recovered.attemptsCount -ne 1) { throw 'Expected one delivery attempt after RabbitMQ recovery.' }
     Assert-Mail $outagePayload
     Write-Host "Outbox delivery recovered without resubmitting $($queued.id)."
+
+    $probeId = [guid]::NewGuid().ToString()
+    Invoke-Compose 'stop' 'postgres'
+    try {
+        Wait-ForReadiness $api 503
+        Publish-TestDelivery $probeId
+        $quarantined = Assert-DeadLetter $probeId 'ConsumerFailure'
+        if ($quarantined.properties.headers.'notification-consumer-failures' -ne 4) {
+            throw 'Unexpected failure did not use the initial attempt and three delayed retries.'
+        }
+    } finally {
+        Invoke-Compose 'start' 'postgres'
+    }
+    Wait-ForReadiness $worker 200
+    Write-Host "RabbitMQ replay, cursor paging and bounded consumer retries verified."
 }
 
 if ($ExerciseRetry) {
@@ -176,7 +235,7 @@ if ($ExerciseRetry) {
         if ($failed.attemptsCount -ne $failed.maxAttempts) {
             throw 'Delivery did not exhaust its automatic retry budget.'
         }
-        Assert-DeadLetter $failed.id
+        $null = Assert-DeadLetter $failed.id
     } finally {
         Invoke-Compose 'start' 'mailpit'
     }
