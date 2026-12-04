@@ -76,7 +76,7 @@ services:
       RabbitMQ__Password: notifications
       Smtp__Host: mailpit
       Smtp__Port: 1025
-      ASPNETCORE_URLS: http://+:8080
+      Urls: http://+:8080
     depends_on:
       migrate:
         condition: service_completed_successfully

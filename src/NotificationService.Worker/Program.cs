@@ -1,3 +1,4 @@
+using System.Net.Mail;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using NotificationService.Core.Delivery;
 using NotificationService.Infrastructure;
@@ -13,6 +14,8 @@ builder.Services.AddOptions<RabbitOptions>().BindConfiguration("RabbitMQ");
 builder.Services.AddOptions<SmtpOptions>().BindConfiguration("Smtp")
     .Validate(o => o.TimeoutSeconds is >= 1 and <= 120 && o.Port is >= 1 and <= 65535,
         "Invalid SMTP timeout or port.")
+    .Validate(o => !string.IsNullOrWhiteSpace(o.Host) && MailAddress.TryCreate(o.From, out _),
+        "SMTP requires a host and a valid sender address.")
     .ValidateOnStart();
 builder.Services.AddSingleton<RabbitTransport>();
 builder.Services.AddScoped<IEmailSender, SmtpEmailSender>();

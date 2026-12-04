@@ -1,6 +1,6 @@
 # Запуск Notification Service
 
-Рабочая папка: C:\Users\MOHAPX\Notification-Service.
+Открой терминал в корне репозитория.
 
 ## Что реализовано
 
@@ -12,29 +12,25 @@
 - Структурированные JSON-логи, liveness и проверка готовности БД.
 - Docker Compose для API, Worker, миграции, PostgreSQL, RabbitMQ и Mailpit.
 
-Это backend: веб-интерфейса пользователя пока нет. Redis, Swagger UI, авторизация
-и дополнительные каналы доставки ещё не реализованы.
+Mailpit предоставляет локальный интерфейс для просмотра доставленных тестовых писем.
 
-## Текущая проверка
+## Docker Compose
 
-Сборка и тесты, не требующие серверов, выполняются локально. Docker пока не установлен:
-полный сценарий PostgreSQL → RabbitMQ → Worker → Mailpit ещё не проверен.
-Не выдаём успешную компиляцию за подтверждение работы всей инфраструктуры.
-
-## Когда установите Docker
-
-Установку и загрузку образов выполняете вы. После запуска Docker Desktop
-(режим Linux containers) откройте терминал в корне проекта.
-Остановите прежний API через Ctrl+C, чтобы освободить порт 5080, затем:
+Запусти Docker в режиме Linux containers. Порты 5080, 5432, 5672, 1025, 8025 и 15672
+должны быть свободны.
 
 ~~~powershell
 docker compose up --build -d
 docker compose ps -a
 docker compose logs migrate
+pwsh -NoProfile -File ./scripts/smoke-test.ps1
 ~~~
 
-Первая команда скачает образы и зависимости сборки. Сервис migrate должен завершиться
-с кодом 0, API и Worker — продолжать работу.
+Сервис `migrate` должен завершиться с кодом 0. Для проверки скриптом нужен
+PowerShell 7. GitHub Actions запускает его с `-ExerciseRetry` в отдельном стеке.
+Этот режим временно останавливает Mailpit, поэтому используй его только в тестовом стеке.
+
+## Ручная проверка API
 
 ~~~powershell
 Invoke-RestMethod http://localhost:5080/health/ready
@@ -108,14 +104,14 @@ docker compose logs --tail 100 worker
 
 ~~~powershell
 docker compose up -d postgres rabbitmq mailpit
-& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Api -c Release -- --migrate
-& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Api -c Release
+dotnet run --project src/NotificationService.Api -c Release -- --migrate
+dotnet run --project src/NotificationService.Api -c Release
 ~~~
 
 В другом терминале:
 
 ~~~powershell
-& "C:\Program Files\dotnet\dotnet.exe" run --project src/NotificationService.Worker -c Release
+dotnet run --project src/NotificationService.Worker -c Release
 ~~~
 
 API: 5080, Worker health: 5081. Сначала примените миграцию.
@@ -124,13 +120,12 @@ API: 5080, Worker health: 5081. Сначала примените миграци
 ## Проверки без Docker
 
 ~~~powershell
-& "C:\Program Files\dotnet\dotnet.exe" build Notification-Service.slnx --no-restore -c Release
-& "C:\Program Files\dotnet\dotnet.exe" test Notification-Service.slnx --no-restore -c Release
+dotnet build Notification-Service.slnx -c Release
+dotnet test Notification-Service.slnx -c Release --no-build
 ~~~
 
-Пакеты уже восстановлены пользователем. При изменении зависимостей restore выполняется
-отдельно пользователем. API без PostgreSQL отвечает на /health, но /health/ready
-и операции хранения недоступны. Это ожидаемо.
+`/health` проверяет HTTP-процесс. `/health/ready` проверяет соединение с PostgreSQL.
+Доставку через RabbitMQ и SMTP проверяет сквозной сценарий.
 
 ## Остановка
 
@@ -155,6 +150,3 @@ Worker использует поколение задачи и PostgreSQL adviso
 
 Блокировки сессии требуют прямого подключения PostgreSQL (или session pooling);
 transaction pooling PgBouncer для этого варианта не подходит.
-
-Следующие задачи: интеграционные тесты на реальных контейнерах, Redis rate limiting,
-авторизация перед внешним доступом, метрики и политика очистки истории/Outbox.
