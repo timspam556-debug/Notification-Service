@@ -1,19 +1,19 @@
 # Notification Service
 
-Асинхронный сервис доставки email на C# и .NET 10. HTTP API принимает уведомление, а отдельный Worker доставляет его через SMTP. PostgreSQL хранит состояние, историю попыток и Outbox, RabbitMQ передаёт задачи Worker.
+Asynchronous email delivery service built with C# and .NET 10. An HTTP API accepts notifications; a separate worker delivers them via SMTP. PostgreSQL stores state, attempt history and the transactional outbox; RabbitMQ transports delivery tasks.
 
-## Запуск и проверка
+## Quick start
 
-В корне проекта, при запущенном Docker с поддержкой Linux-контейнеров:
+With Docker running in Linux-container mode, run from the repository root:
 
 ```powershell
 docker compose up --build -d
 pwsh -NoProfile -File ./scripts/smoke-test.ps1
 ```
 
-Скрипт создаёт тестовое уведомление, проверяет повтор с тем же `Idempotency-Key` и конфликт с другим содержимым, ждёт `Sent`, сверяет историю и проверяет письмо в Mailpit. Почту можно открыть в [Mailpit](http://127.0.0.1:8025). [Ручная проверка API, повторы и остановка](GETTING-STARTED.md).
+The smoke test creates a notification, verifies idempotent replay and conflicting payloads, waits for `Sent`, checks attempt history and verifies the email in [Mailpit](http://127.0.0.1:8025). See [manual API verification, retries and shutdown](GETTING-STARTED.md).
 
-## Как работает доставка
+## Delivery architecture
 
 ```mermaid
 flowchart LR
@@ -23,40 +23,40 @@ flowchart LR
     Dispatcher -->|Publisher confirm| Queue[RabbitMQ]
     Queue --> Worker[Delivery consumer]
     Worker -->|SMTP| Mailpit
-    Worker -->|Статус и история| DB
+    Worker -->|State and history| DB
 ```
 
-- API отвечает `202 Accepted` после сохранения уведомления и события в одной транзакции. Клиент может сразу получить ID и опрашивать статус.
-- Outbox публикуется с подтверждением RabbitMQ. Worker использует номер поколения и блокировку PostgreSQL, чтобы сериализовать обработку одного уведомления и пропускать устаревшие задачи.
-- Временные ошибки повторяются с задержкой. После исчерпания попыток статус становится `Failed`, а событие попадает в очередь ошибок. Ручной повтор сохраняет историю предыдущих попыток.
-- Неожиданные ошибки Worker, например недоступность PostgreSQL, используют отдельную очередь с задержкой в пять секунд. После трёх повторов сообщение попадает в очередь ошибок как `ConsumerFailure`. Если БД недоступна, состояние уведомления может остаться прежним. После устранения причины оператор может вернуть исходный payload с тем же поколением в маршрут `deliver` для обработки.
-- При обрыве между подтверждением SMTP и записью `Sent` возможна повторная отправка письма. Статус `Sent` означает приём SMTP-сервером.
+- The API returns `202 Accepted` after saving the notification and outbox event in one transaction. Clients receive an ID and can poll the status.
+- Outbox events are published with RabbitMQ publisher confirmations. The worker uses a generation number and PostgreSQL locking to serialize processing for a notification and skip stale tasks.
+- Transient failures are retried with a delay. Exhausted attempts transition to `Failed` and an error queue. Manual retry preserves previous attempt history.
+- Unexpected worker failures (for example, an unavailable database) use a separate five-second delay queue. After three retries, the message enters the error queue as `ConsumerFailure`; notification state may remain unchanged. After recovery, an operator can route the original payload with the same generation back to `deliver`.
+- A crash between SMTP acknowledgment and persisting `Sent` may produce duplicate email. `Sent` means acceptance by the SMTP server, not guaranteed inbox delivery.
 
 ## API
 
-| Метод | Путь | Назначение |
+| Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/notifications` | Создать уведомление с `Idempotency-Key` |
-| `GET` | `/api/notifications` | Список с фильтрами и пагинацией. Для продолжения передай `nextCursor` как `cursor` с теми же фильтрами |
-| `GET` | `/api/notifications/{id}` | Текущий статус и сведения об уведомлении |
-| `GET` | `/api/notifications/{id}/attempts` | История попыток |
-| `POST` | `/api/notifications/{id}/retry` | Повторить доставку из состояния `Failed` |
-| `GET` | `/health` и `/health/ready` | API проверяет БД, Worker проверяет БД и подписку RabbitMQ |
+| POST | `/api/notifications` | Create with `Idempotency-Key` |
+| GET | `/api/notifications` | List with filters and cursor pagination; pass `nextCursor` as `cursor` with the same filters |
+| GET | `/api/notifications/{id}` | Current status and details |
+| GET | `/api/notifications/{id}/attempts` | Attempt history |
+| POST | `/api/notifications/{id}/retry` | Retry a failed delivery |
+| GET | `/health`, `/health/ready` | API checks database; worker checks database and broker subscription |
 
-## Тесты
+## Tests
 
 ```powershell
 dotnet test Notification-Service.slnx -c Release
 ```
 
-GitHub Actions собирает решение, запускает тесты и отдельно проверяет Docker Compose с Mailpit. Полный сценарий в отдельном тестовом стеке:
+GitHub Actions builds the solution, runs tests and checks Docker Compose with Mailpit. The full recovery and retry scenario uses a separate test stack:
 
 ```powershell
 pwsh -NoProfile -File ./scripts/smoke-test.ps1 -ExerciseBrokerRecovery -ExerciseRetry
 ```
 
-Сценарий проверяет повтор HTTP-запроса и сообщения RabbitMQ, пагинацию при вставке, восстановление подписки и Outbox, ограничение повторов при отказе БД и ручную доставку после отказа SMTP.
+It covers HTTP and broker message replay, pagination during inserts, subscription and outbox recovery, bounded retries during database outages and manual delivery after SMTP failure.
 
-Compose публикует порты только на localhost. API предназначен для локальной разработки с тестовыми данными. Для развёртывания с внешним доступом потребуется авторизация API и настройка рабочих учётных данных.
+Compose binds ports to localhost. This is a local development service with test data; external deployment requires API authorization and production credentials.
 
-Подробнее: [модель уведомления](docs/02-notification-model.md) · [конвейер доставки](docs/03-delivery-pipeline.md).
+Further reading: [notification model](docs/02-notification-model.md) · [delivery pipeline](docs/03-delivery-pipeline.md).
